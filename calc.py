@@ -70,8 +70,9 @@ def calculate(rows, articles):
     # Правила 3 и 4: мелкие сборы и минусовые строки меняют только доставку самой
     # крупной позиции того же счёта. Штуки и сумма за проверку остаются как в накладной.
     unallocated = 0.0
+    # Правило 4: минусовые строки не участвуют в доставке — идут отдельным списком вычетов.
+    negatives = [(r["code"], r["qty"], r["line"]) for r in goods if r["qty"] < 0]
     adjustments = [(r["invoice"], r["amount"]) for r in fees]
-    adjustments += [(r["invoice"], r["line"]) for r in goods if r["qty"] < 0]
     for invoice, amount in adjustments:
         target = biggest_in_invoice(invoice)
         if target:
@@ -92,7 +93,7 @@ def calculate(rows, articles):
         pos["sum"] += r["line"]
         pos["delivery"] += r["delivery"]
 
-    return list(positions.values()), unallocated
+    return list(positions.values()), unallocated, negatives
 
 
 def label(item):
@@ -103,8 +104,8 @@ def label(item):
 
 def build_report(data, articles):
     """Возвращает (отчёт, предупреждение). В отчёте после итога ничего нет."""
-    positions, unallocated = calculate(data["rows"], articles)
-    if not positions and not unallocated:
+    positions, unallocated, negatives = calculate(data["rows"], articles)
+    if not positions and not unallocated and not negatives:
         return "", None
 
     lines = []
@@ -114,7 +115,16 @@ def build_report(data, articles):
             line += f", доставка {money(pos['delivery'])} ю"
         lines.append(line)
 
-    total = sum(p["sum"] + p["delivery"] for p in positions) + unallocated
+    if negatives:
+        lines += ["", "Вычеты:"]
+        for code, qty, line in negatives:
+            found = articles.get(str(code).strip().upper())
+            name = found[1] if found else str(code).strip()
+            code_out = found[0] if found else str(code).strip()
+            lines.append(f"- {name} ({code_out}) — {qty_str(abs(qty))} шт: {money(line)} ю")
+
+    total = (sum(p["sum"] + p["delivery"] for p in positions)
+             + unallocated + sum(line for _, _, line in negatives))
     lines += ["", f"К оплате: {money(total)} ю"]
 
     # Правило 7: сверка с итогом накладной. Предупреждение — отдельным сообщением.
