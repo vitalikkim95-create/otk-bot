@@ -115,14 +115,7 @@ def build_report(data, articles):
             line += f", доставка {money(pos['delivery'])} ю"
         lines.append(line)
 
-    if negatives:
-        lines += ["", "Вычеты:"]
-        for code, qty, line in negatives:
-            found = articles.get(str(code).strip().upper())
-            name = found[1] if found else str(code).strip()
-            code_out = found[0] if found else str(code).strip()
-            lines.append(f"- {name} ({code_out}) — {qty_str(abs(qty))} шт: {money(line)} ю")
-
+    # Минусовые строки в отчёт не выводим — они только уменьшают итог.
     total = (sum(p["sum"] + p["delivery"] for p in positions)
              + unallocated + sum(line for _, _, line in negatives))
     lines += ["", f"К оплате: {money(total)} ю"]
