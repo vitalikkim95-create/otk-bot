@@ -39,6 +39,36 @@ if ALLOWED_CHAT_IDS is None:
 client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 app = Flask(__name__)
 
+# id последних отправленных сообщений по чатам — чтобы /del мог удалить отчёт
+_sent_lock = threading.Lock()
+_sent_ids = {}
+
+
+def remember_sent(chat_id, message_id):
+    with _sent_lock:
+        ids = _sent_ids.setdefault(chat_id, [])
+        ids.append(message_id)
+        del ids[:-30]
+
+
+def pop_last_sent(chat_id):
+    with _sent_lock:
+        ids = _sent_ids.get(chat_id) or []
+        return ids.pop() if ids else None
+
+
+def delete_message(chat_id, message_id):
+    """Удаление сообщения бота (Telegram разрешает только сообщения младше 48 часов)."""
+    try:
+        r = requests.post(f"{TELEGRAM_API}/deleteMessage",
+                          json={"chat_id": chat_id, "message_id": message_id}, timeout=15)
+        if not r.ok:
+            logger.warning("deleteMessage failed: %s %s", r.status_code, r.text[:200])
+        return r.ok
+    except Exception:
+        logger.exception("deleteMessage error")
+        return False
+
 # Справочник артикулов общий с qc_bot: файл articles.txt в репозитории qc_bot.
 # Новые артикулы добавляйте только туда — сюда они подтянутся сами.
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
@@ -211,7 +241,12 @@ def send_message(chat_id, text):
                 json={"chat_id": chat_id, "text": text[i:i + 4000]},
                 timeout=30,
             )
-            if not r.ok:
+            if r.ok:
+                try:
+                    remember_sent(chat_id, r.json()["result"]["message_id"])
+                except Exception:
+                    pass
+            else:
                 logger.error("Telegram sendMessage failed: %s %s", r.status_code, r.text)
         except Exception:
             logger.exception("Не удалось отправить сообщение в Telegram")
@@ -328,6 +363,19 @@ def webhook():
 
     if not is_allowed(chat_id):
         logger.info("Chat %s не в списке разрешённых — игнорирую", chat_id)
+        return "ok"
+
+    # Команда /del — работает и без упоминания (команды доходят до бота всегда)
+    if (message.get("text") or "").strip().split("@")[0].lower() == "/del":
+        reply = message.get("reply_to_message")
+        if reply:
+            delete_message(chat_id, reply["message_id"])
+        else:
+            last = pop_last_sent(chat_id)
+            if last:
+                delete_message(chat_id, last)
+            else:
+                send_message(chat_id, "Нечего удалять: ответьте на сообщение бота или пришлите новый отчёт.")
         return "ok"
 
     mentioned = is_mentioned(message)
